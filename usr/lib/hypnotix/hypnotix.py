@@ -679,21 +679,35 @@ class MainWindow:
 
     @async_function
     def _update_ytdlp(self, button_label):
+        path = os.path.expanduser("~/.cache/hypnotix/yt-dlp")
+        binary = os.path.join(path, "yt-dlp")
         try:
-            path = os.path.expanduser("~/.cache/hypnotix/yt-dlp")
-            binary = os.path.join(path, "yt-dlp")
+            os.makedirs(path, exist_ok=True)
             old_version = None
             if self.ytdlp_local_available():
                 old_version = subprocess.getoutput("%s --version" % binary).strip()
-            os.chdir(path)
-            if self.ytdlp_local_available():
-                output = subprocess.getoutput("./yt-dlp --update")
+                output = subprocess.getoutput("%s --update" % binary)
             else:
-                output = subprocess.getoutput("wget https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp")
-                subprocess.getoutput("chmod a+rx ./yt-dlp")
+                tmp = binary + ".part"
+                try:
+                    response = requests.get(
+                        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp",
+                        timeout=30,
+                    )
+                    response.raise_for_status()
+                    with open(tmp, "wb") as f:
+                        f.write(response.content)
+                    os.chmod(tmp, 0o755)
+                    os.replace(tmp, binary)
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                output = ""
             self.update_ytdlp_path()
             new_version = subprocess.getoutput("%s --version" % binary).strip()
             if not self.ytdlp_local_available() or "ERROR" in output:
+                if not self.ytdlp_local_available():
+                    GLib.idle_add(self._ytdlp_disable_local)
                 reason = output.strip().splitlines()[-1] if output.strip() else new_version
                 self.status(_("Could not update yt-dlp: %s") % reason)
                 return
@@ -708,6 +722,8 @@ class MainWindow:
                     self.status(_("yt-dlp installed and selected: %s") % new_version)
             GLib.idle_add(self.ytdlp_local_version_label.set_text, new_version)
         except Exception as e:
+            if not self.ytdlp_local_available():
+                GLib.idle_add(self._ytdlp_disable_local)
             self.status(_("Could not update yt-dlp: %s") % e)
         finally:
             GLib.idle_add(self._ytdlp_update_done, button_label)
@@ -725,6 +741,15 @@ class MainWindow:
     def _ytdlp_update_done(self, button_label):
         self.ytdlp_update_button.set_label(button_label)
         self.ytdlp_update_button.set_sensitive(True)
+
+    def _ytdlp_disable_local(self):
+        self.settings.set_boolean("use-local-ytdlp", False)
+        self.ytdlp_local_switch.handler_block(self.ytdlp_switch_handler)
+        try:
+            self.ytdlp_local_switch.set_active(False)
+        finally:
+            self.ytdlp_local_switch.handler_unblock(self.ytdlp_switch_handler)
+        self.update_ytdlp_path()
 
     @async_function
     def download_channel_logos(self, logos_to_refresh):
